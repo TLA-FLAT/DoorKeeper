@@ -60,7 +60,7 @@ public class FOXCreate extends AbstractAction {
         try {
             
             String namespace = context.getProperty("activeFedoraNamespace", "lat").toString();
-            XdmValue namespaces = context.getProperty("fedoraNamespace", "");
+            XdmValue namespaces = context.getProperty("fedoraNamespace", "lat");
             
             // check for the user profile
             File owner = new File(getParameter("owner"));

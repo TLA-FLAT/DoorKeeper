@@ -208,7 +208,12 @@ abstract public class Resource {
     // status
     
     public void setStatus(Status status) {
-        this.status = status;
+        if (this.status != status) {
+            this.status = status;
+            // Status-only classification changes must survive SIP checkpoint
+            // saves and the later validation-to-archive reload.
+            dirty();
+        }
     }
     
     public Status getStatus() {

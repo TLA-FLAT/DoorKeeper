@@ -64,7 +64,7 @@ public class UpdateCollections extends FedoraAction {
             connect(context);
 
             String namespace = context.getProperty("activeFedoraNamespace", "lat").toString();
-            XdmValue namespaces = context.getProperty("fedoraNamespace", "");
+            XdmValue namespaces = context.getProperty("fedoraNamespace", "lat");
 
             // create the output dir
             dir = new File(getParameter("dir","./fox"));

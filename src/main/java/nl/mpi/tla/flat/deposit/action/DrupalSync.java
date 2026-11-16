@@ -30,6 +30,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -135,6 +136,14 @@ public class DrupalSync extends FedoraAction {
                 return true;
             }
 
+            // Opt in only after the companion Drupal endpoint is deployed.
+            // The original per-entity path remains available for rollback.
+            if (Boolean.parseBoolean(getParameter("batchSync", "false")))
+                return syncBatch(context, sip, mimeMap);
+            if (context.hasInMemory(FedoraDetachResources.MEMORY_KEY)
+                    && !((List<?>) context.getFromMemory(FedoraDetachResources.MEMORY_KEY)).isEmpty())
+                throw new DepositException("Removed resources require the Drupal batch sync endpoint");
+
             // parent collection nodes have to exist before the SIP node can be a member of them
             List<NodeRef> parents = new ArrayList<>();
             for (Collection col : sip.getCollections(false)) {
@@ -180,6 +189,125 @@ public class DrupalSync extends FedoraAction {
             throw new DepositException("Syncing the deposit to Drupal failed!", ex);
         }
         return true;
+    }
+
+    /** Sends one ordered, idempotent sync request instead of per-entity HTTP calls. */
+    protected boolean syncBatch(Context context, SIPInterface sip, Map<String,MimeMapping> mimeMap) throws Exception {
+        ObjectNode document = MAPPER.createObjectNode();
+        ArrayNode nodes = document.putArray("nodes");
+        ArrayNode resources = document.putArray("resources");
+        List<String> parentFids = new ArrayList<>();
+
+        for (Collection col : sip.getCollections(false)) {
+            if (!col.hasFID()) {
+                logger.warn("Parent collection["+col+"] has no FID; SIP node won't be a member of it");
+                continue;
+            }
+            URI parentPid = col.hasPID() ? col.getPID() : null;
+            URI parentFid = col.getFID(true);
+            nodes.add(batchNode(context, parentPid, parentFid, collectionModel, List.of(), null));
+            parentFids.add(cleanFid(parentFid));
+        }
+
+        String sipFid = cleanFid(sip.getFID(true));
+        nodes.add(batchNode(context, sip.getPID(), sip.getFID(true),
+                isCollectionSIP(sip) ? collectionModel : sipModel, parentFids, null));
+
+        for (Resource res : sip.getResources()) {
+            if (!(res.isInsert() || res.isUpdate()))
+                continue;
+            if (!res.hasPID() || !res.hasFID()) {
+                logger.warn("Resource["+res+"] has no PID and/or FID; skipped");
+                continue;
+            }
+            String mime = res.hasMime() ? res.getMime() : "application/octet-stream";
+            MimeMapping mapping = lookupMapping(mimeMap, mime);
+            String fid = cleanFid(res.getFID(true));
+            String fragment = res.getFID().getRawFragment();
+            String dsid = fragment != null ? fragment.replaceAll("@.*", "") : "OBJ";
+            String filename = res.getFile() != null ? res.getFile().getName() : fid.replaceAll(".*/", "");
+
+            nodes.add(batchNode(context, res.getPID(), res.getFID(true),
+                    mapping.model(), List.of(sipFid), filename));
+            resources.add(MAPPER.createObjectNode()
+                    .put("node_fid", fid)
+                    .put("fid", fid)
+                    .put("pid", pidToHdl(res.getPID()))
+                    .put("media_fid", fid+"#"+dsid)
+                    .put("file_uri", "fedora://"+fid+"/"+dsid)
+                    .put("filename", filename)
+                    .put("mime", mime)
+                    .put("size", Files.size(res.getPath()))
+                    .put("media_bundle", mapping.mediaBundle())
+                    .put("media_use", mapping.mediaUse())
+                    .put("source_field", mapping.sourceField()));
+        }
+
+        int detached = addDetachedResources(context, sipFid, document);
+        JsonNode response = apiCall("POST", server+"/flat-doorkeeper-sync/batch", document);
+        validateDetachmentResponse(response, detached);
+        JsonNode events = response.path("events");
+        if (!events.isArray())
+            throw new DepositException("Drupal batch sync returned no rollback events array");
+        for (JsonNode event : events) {
+            String type = event.path("type").asText();
+            String id = event.path("id").asText();
+            String key = event.path("key").asText();
+            if (id.isBlank() || key.isBlank())
+                throw new DepositException("Drupal batch sync returned an invalid rollback event");
+            switch (type) {
+                case "node" -> context.registerRollbackEvent(this, "drupal node creation", "nid", id, "fid", key);
+                case "file" -> context.registerRollbackEvent(this, "drupal file creation", "fid", id, "uri", key);
+                case "media" -> context.registerRollbackEvent(this, "drupal media creation", "mid", id, "pid", key);
+                default -> throw new DepositException("Drupal batch sync returned an unknown rollback event");
+            }
+        }
+        logger.info("Drupal batch sync completed: nodes[{}] resources[{}] created[{}]",
+                nodes.size(), resources.size(), events.size());
+        return true;
+    }
+
+    protected static void validateDetachmentResponse(JsonNode response, int requested) throws DepositException {
+        if (requested > 0 && response.path("detached").asInt(-1) != requested)
+            throw new DepositException("Drupal did not acknowledge the removed resource memberships; deploy the updated flat_doorkeeper_sync module");
+    }
+
+    protected int addDetachedResources(Context context, String parent, ObjectNode document) throws DepositException {
+        if (!context.hasInMemory(FedoraDetachResources.MEMORY_KEY)) return 0;
+        Object stored = context.getFromMemory(FedoraDetachResources.MEMORY_KEY);
+        if (!(stored instanceof List<?> removed)) throw new DepositException("Invalid resource detachment state");
+        if (removed.isEmpty()) return 0;
+        Object storedAccess = context.getFromMemory(FedoraDetachResources.ACCESS_MEMORY_KEY);
+        if (!(storedAccess instanceof JsonNode selectedAccess)) throw new DepositException("Missing removed-file access choices");
+        ArrayNode rows = document.putArray("detached_resources");
+        for (Object entry : removed) {
+            if (!(entry instanceof String fid)) throw new DepositException("Invalid removed resource identifier");
+            JsonNode choice = selectedAccess.path(fid);
+            if (!choice.isObject()) throw new DepositException("Missing access choice for a removed file");
+            ObjectNode row = MAPPER.createObjectNode().put("fid", fid).put("parent_fid", parent);
+            row.put("mode", choice.path("mode").asText());
+            row.put("memento_timestamp", choice.path("memento_timestamp").asText());
+            if (choice.has("read_policy")) row.set("read_policy", choice.path("read_policy"));
+            rows.add(row);
+        }
+        return rows.size();
+    }
+
+    protected ObjectNode batchNode(Context context, URI pid, URI fid, String model,
+            List<String> parents, String suppliedTitle) {
+        String fidStr = cleanFid(fid);
+        ObjectNode node = MAPPER.createObjectNode()
+                .put("fid", fidStr)
+                .put("title", resolveTitle(context, fid, fidStr, suppliedTitle))
+                .put("model", model);
+        if (pid != null)
+            node.put("handle", Global.asHandleURL(pid).toString());
+        node.set("parents", MAPPER.valueToTree(parents));
+        return node;
+    }
+
+    private static String cleanFid(URI fid) {
+        return fid.toString().replaceAll("#.*", "");
     }
 
     /**
@@ -283,6 +411,11 @@ public class DrupalSync extends FedoraAction {
                 file.set("uri", values(fileUri));
                 file.set("filename", values(filename));
                 file.set("filemime", values(mime));
+                // Drupal cannot always stat the fedora:// stream wrapper when
+                // saving an externally stored file. The persisted resource is
+                // local to DoorKeeper, so send its authoritative byte count.
+                file.set("filesize", MAPPER.createArrayNode().add(
+                        MAPPER.createObjectNode().put("value", Files.size(res.getPath()))));
                 JsonNode created = apiCall("POST", server+"/entity/file?_format=json", file);
                 fileId = created.at("/fid/0/value").asText();
                 context.registerRollbackEvent(this, "drupal file creation", "fid", fileId, "uri", fileUri);

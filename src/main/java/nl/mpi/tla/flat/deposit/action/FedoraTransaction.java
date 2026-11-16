@@ -58,6 +58,10 @@ public class FedoraTransaction extends FedoraAction {
                 String actionName = this.getName();
 
                 if ("startTransaction".equals(actionName)) {
+                    // Keep this at the transaction entry point: archive requests
+                    // resume at startTransaction after a separate validation run.
+                    if (Boolean.parseBoolean(getParameter("lockHierarchy", "false")))
+                        lockHierarchy(context);
                     ScheduledExecutorService scheduler = null;
                     try {
                         URI startUri = URI.create(fedoraConfig.getString("localServer")+"/fcr:tx");
@@ -93,16 +97,16 @@ public class FedoraTransaction extends FedoraAction {
                     logger.debug("Commit-- ContextUri--->"+contextUri);
                     URI commitUri = URI.create(contextUri);
                     try (FcrepoResponse response = new PutBuilder(commitUri, fedoraClient).perform()) {
-                        logger.debug("Transaction commit status: {}", response.getStatusCode());
+                        int status = response.getStatusCode();
+                        logger.debug("Transaction commit status: {}", status);
 
-                        if (response.getStatusCode() >= 300) {
-                            logger.error("Commit Transaction statuscode:"+response.getStatusCode());
-                            throw new DepositException("Commit Transaction Error: statuscode "+ response.getStatusCode());
+                        if (status >= 300) {
+                            logger.error("Commit Transaction statuscode:"+status);
+                            throw new DepositException("Commit Transaction Error: statuscode "+ status);
                         }
                         else {
                                 logger.debug("Successfully committed the trasaction!");
                                 context.markCommitted();
-                                stopKeepAlive(context);
                         }
                     }
                     catch (Exception e) {
@@ -148,6 +152,12 @@ public class FedoraTransaction extends FedoraAction {
                             logger.error("rollback action[" + this.getName() + "] event[" + event + "] failed!", ex);
                     }
             }
+        }
+
+        protected void lockHierarchy(Context context) throws DepositException {
+            FedoraLockHierarchy locking = new FedoraLockHierarchy();
+            locking.setParameters(params);
+            locking.perform(context);
         }
 
         private void stopKeepAlive(Context context) {

@@ -49,12 +49,12 @@ public class FedoraLoadCollectionHierarchy extends FedoraAction {
             connect(context);
 
             String namespace = context.getProperty("activeFedoraNamespace", "lat").toString();
-            XdmValue namespaces = context.getProperty("fedoraNamespace", "");
+            XdmValue namespaces = context.getProperty("fedoraNamespace", "lat");
 
             SIPInterface sip = context.getSIP();
             if (sip.hasCollections()) {
                 // check if known collections are complete
-                for (Collection col:sip.getCollections()) {
+                for (Collection col:sip.getCollections(false)) {
                     if (!col.hasFID()) {
                         if (col.hasPID()) {
                             URI fid = lookupFID(col.getPID());
@@ -101,7 +101,8 @@ public class FedoraLoadCollectionHierarchy extends FedoraAction {
                     throw new DepositException("No result while querying the tripple store!");
             } else
                 logger.debug("This SIP["+sip.getBase()+"] has no Collections or FID!");
-            for (Collection col:sip.getCollections()) {
+            for (Collection col:sip.getCollections(false)) {
+                col.clearParentCollections();
                 loadParentCollections(new ArrayDeque<URI>(Arrays.asList(col.getFID())),col, namespace, namespaces);
             }
         } catch (DepositException ex) {
@@ -124,6 +125,9 @@ public class FedoraLoadCollectionHierarchy extends FedoraAction {
                 String f = n.getStringValue();
                 if (f!=null && !f.isEmpty()) {
                     URI fid = collectionFID(f);
+                    // A parent without CMDI is outside the collection update
+                    // chain. Do not add it or traverse above it: otherwise a
+                    // shared repository container would serialize all ingests.
                     if (hasCMDDatastream(fid)) {
                         URI pid = lookupPID(fid);
                         CMDCollection pcol = new CMDCollection(pid,fid,namespace,namespaces);

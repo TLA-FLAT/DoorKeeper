@@ -60,7 +60,7 @@ public class EPICHandleCreation extends AbstractAction {
         
         try {
             
-            XdmValue namespaces = context.getProperty("fedoraNamespace", "");
+            XdmValue namespaces = context.getProperty("fedoraNamespace", "lat");
         	
             String fedora = this.getParameter("fedoraConfig");
             String epic   = this.getParameter("epicConfig");

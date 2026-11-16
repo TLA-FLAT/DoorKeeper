@@ -2,6 +2,8 @@ package nl.mpi.tla.flat.deposit.action;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.StringReader;
+import java.net.URI;
+import java.util.List;
 import javax.xml.transform.stream.StreamSource;
 import net.sf.saxon.s9api.XdmNode;
 import nl.mpi.tla.flat.deposit.DepositException;
@@ -71,6 +73,20 @@ public class DrupalSyncTest {
     }
 
     @Test
+    public void batchNodeUsesCleanFidAndOrderedParentFids() {
+        TestableDrupalSync sync = new TestableDrupalSync();
+        JsonNode node = sync.batchNode(null,
+                URI.create("https://hdl.handle.net/123/child"),
+                URI.create("http://fcrepo:8080/fcrepo/rest/child#OBJ"),
+                "Image", List.of("parent-a", "parent-b"), "picture.png");
+        assertEquals("http://fcrepo:8080/fcrepo/rest/child", node.path("fid").asText());
+        assertEquals("picture.png", node.path("title").asText());
+        assertEquals("Image", node.path("model").asText());
+        assertEquals("parent-a", node.path("parents").get(0).asText());
+        assertEquals("parent-b", node.path("parents").get(1).asText());
+    }
+
+    @Test
     public void taxonomyTermsAreCachedAcrossIngestInstancesButNotServers() throws Exception {
         CachingDrupalSync first = new CachingDrupalSync("http://drupal-cache-test-a");
         CachingDrupalSync second = new CachingDrupalSync("http://drupal-cache-test-a");
@@ -101,4 +117,26 @@ public class DrupalSyncTest {
         assertThrows(DepositException.class, () -> sync.lookup("islandora_models", "malformed"));
         assertEquals(2, sync.lookups);
     }
+    @Test
+    public void detachmentBatchCarriesStableFidsAndRejectsAnOldEndpoint() throws Exception {
+        nl.mpi.tla.flat.deposit.Context context = new nl.mpi.tla.flat.deposit.Context(null,
+                Saxon.buildDocument(new StreamSource(new StringReader("<flow/>"))),
+                java.util.Map.of("dk-pidList", new net.sf.saxon.s9api.XdmAtomicValue("/nonexistent-test-pids.csv")));
+        context.putInMemory(FedoraDetachResources.MEMORY_KEY, List.of("lat_removed"));
+        context.putInMemory(FedoraDetachResources.ACCESS_MEMORY_KEY, DrupalSync.MAPPER.readTree(
+                "{\"lat_removed\":{\"mode\":\"restrict\",\"memento_timestamp\":\"20261005000000\",\"read_policy\":{\"all\":{\"roles\":[\"none\"]}}}}"));
+        TestableDrupalSync sync = new TestableDrupalSync();
+        com.fasterxml.jackson.databind.node.ObjectNode batch = DrupalSync.MAPPER.createObjectNode();
+        assertEquals(1, sync.addDetachedResources(context, "lat_bundle", batch));
+        assertEquals("lat_removed", batch.path("detached_resources").get(0).path("fid").asText());
+        assertEquals("lat_bundle", batch.path("detached_resources").get(0).path("parent_fid").asText());
+        assertEquals("restrict", batch.path("detached_resources").get(0).path("mode").asText());
+        assertEquals("20261005000000", batch.path("detached_resources").get(0).path("memento_timestamp").asText());
+        assertTrue(batch.path("detached_resources").get(0).path("read_policy").path("all").isObject());
+        assertThrows(DepositException.class, () -> DrupalSync.validateDetachmentResponse(DrupalSync.MAPPER.createObjectNode(), 1));
+        assertThrows(DepositException.class, () -> DrupalSync.validateDetachmentResponse(DrupalSync.MAPPER.createObjectNode().put("detached", 0), 1));
+        DrupalSync.validateDetachmentResponse(DrupalSync.MAPPER.createObjectNode().put("detached", 1), 1);
+        DrupalSync.validateDetachmentResponse(DrupalSync.MAPPER.createObjectNode(), 0);
+    }
+
 }

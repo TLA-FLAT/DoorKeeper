@@ -163,6 +163,12 @@ abstract public class Collection {
         dirty();
     }
     
+    /** Discard cached ancestors before reloading the current repository hierarchy. */
+    public void clearParentCollections() {
+        this.collections.clear();
+        dirty();
+    }
+
     public Set<Collection> getParentCollections(boolean deep) {
         Set<Collection> colls = new LinkedHashSet<>();
         colls.addAll(this.collections);

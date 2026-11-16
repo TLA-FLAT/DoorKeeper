@@ -57,11 +57,15 @@ public class Global {
     };
     
     static public String asOfDateTime(Date date) {
-        return ASOF.format(date)+"Z";
+        synchronized (ASOF) {
+            return ASOF.format(date)+"Z";
+        }
     }
 
     static public Date asOfDateTime(String date) throws ParseException {
-        return ASOF.parse(date.replaceFirst("Z$",""));
+        synchronized (ASOF) {
+            return ASOF.parse(date.replaceFirst("Z$",""));
+        }
     }
 
     /** Return a Handle PID as its canonical, dereferenceable HTTPS URL. */

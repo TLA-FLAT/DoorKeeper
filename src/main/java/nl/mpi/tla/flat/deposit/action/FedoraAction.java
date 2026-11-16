@@ -41,6 +41,7 @@ import nl.mpi.tla.util.Saxon;
 import org.apache.commons.configuration.XMLConfiguration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.apache.commons.io.IOUtils;
 
 abstract public class FedoraAction extends AbstractAction {
 
@@ -206,6 +207,11 @@ abstract public class FedoraAction extends AbstractAction {
         return fcrepo(fid,null);
     }
 
+    /** Read an object within the transaction carried by this deposit. */
+    protected XdmNode fcrepo(Context context, URI fid) throws DepositException {
+        return fcrepo(fid, transURI(context));
+    }
+
     public XdmNode fcrepo(URI fid,URI tx) throws DepositException {
         XdmNode res = null;
         URI uri = null;
@@ -235,6 +241,48 @@ abstract public class FedoraAction extends AbstractAction {
             return null;
         } catch (Exception e) {
             throw new DepositException("Couldn't determine the Fedora transaction URI!", e);
+        }
+    }
+
+    /** Create a Fedora object container in the current transaction if needed. */
+    protected void createObject(Context context, String fid) throws DepositException {
+        try {
+            URI tx = transURI(context);
+            if (Boolean.TRUE.equals(fcrepo_exists(new URI(fid), tx))) {
+                logger.debug("CREATE skipped, object["+fid+"] already exists");
+                return;
+            }
+            String rfid = fedoraConfig.getString("localServer")+"/"+fid;
+            logger.debug("CREATE object["+rfid+"]");
+            PutBuilder pb = new PutBuilder(new URI(rfid), fedoraClient);
+            if (tx != null) pb = pb.addTransaction(tx);
+            try (FcrepoResponse response = pb.perform()) {
+                logger.debug("FCREPO code["+response.getStatusCode()+"]");
+                if (response.getStatusCode() >= 300)
+                    throw new DepositException("can't create the object ["+rfid+"], status["+response.getStatusCode()+"]");
+            }
+        } catch (DepositException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new DepositException(ex);
+        }
+    }
+
+    /** Apply an RDF patch within the transaction carried by this deposit. */
+    protected void patchRdf(Context context, String fid, String sparql) throws DepositException {
+        try {
+            String rfid = fedoraConfig.getString("localServer")+"/"+fid;
+            PatchBuilder pb = new PatchBuilder(new URI(rfid), fedoraClient);
+            URI tx = transURI(context);
+            if (tx != null) pb = pb.addTransaction(tx);
+            try (FcrepoResponse response = pb.body(IOUtils.toInputStream(sparql)).perform()) {
+                if (response.getStatusCode() >= 300)
+                    throw new DepositException("can't update properties of ["+rfid+"], status["+response.getStatusCode()+"]");
+            }
+        } catch (DepositException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new DepositException(ex);
         }
     }
 

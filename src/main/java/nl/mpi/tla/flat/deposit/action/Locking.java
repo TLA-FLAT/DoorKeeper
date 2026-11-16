@@ -19,6 +19,7 @@ package nl.mpi.tla.flat.deposit.action;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.nio.channels.FileChannel;
@@ -51,86 +52,67 @@ public class Locking extends AbstractAction {
     
     @Override
     public boolean perform(Context context) throws DepositException {
-        Set<ReentrantLock> locked = null;
-        Set<OwnedFileLock> fileLocks = null;
-        if (context.hasInMemory(MEMO)) {
-            Object stored = context.getFromMemory(MEMO);
-            if (!(stored instanceof Set<?> storedLocks)) {
-                throw new DepositException("Invalid lock state in context memory");
-            }
-            locked = new HashSet<>();
-            for (Object lock : storedLocks) {
-                if (!(lock instanceof ReentrantLock reentrantLock)) {
-                    throw new DepositException("Invalid lock entry in context memory");
-                }
-                locked.add(reentrantLock);
-            }
-            context.putInMemory(MEMO, locked);
-        } else {
-            locked = new HashSet<>();
-            context.putInMemory(MEMO, locked);
-            final Set<ReentrantLock> locksToRelease = locked;
-            context.registerCleanup(() -> releaseAll(locksToRelease));
-        }
-        if (context.hasInMemory(FILE_MEMO)) {
-            Object stored = context.getFromMemory(FILE_MEMO);
-            if (!(stored instanceof Set<?> storedLocks))
-                throw new DepositException("Invalid file lock state in context memory");
-            fileLocks = new HashSet<>();
-            for (Object lock : storedLocks) {
-                if (!(lock instanceof OwnedFileLock owned))
-                    throw new DepositException("Invalid file lock entry in context memory");
-                fileLocks.add(owned);
-            }
-            context.putInMemory(FILE_MEMO, fileLocks);
-        } else {
-            fileLocks = new HashSet<>();
-            context.putInMemory(FILE_MEMO, fileLocks);
-            final Set<OwnedFileLock> fileLocksToRelease = fileLocks;
-            context.registerCleanup(() -> releaseFiles(fileLocksToRelease));
+        // Keep the same sets: cleanup callbacks must see locks acquired by every
+        // Locking action in this context, including acquisitions after unlock.
+        Set<ReentrantLock> locked = ownedSet(context, MEMO, ReentrantLock.class);
+        Set<OwnedFileLock> fileLocks = ownedSet(context, FILE_MEMO, OwnedFileLock.class);
+        if (!context.hasInMemory(MEMO + ".cleanup")) {
+            context.registerCleanup(() -> {
+                releaseFiles(fileLocks);
+                releaseAll(locked);
+            });
+            context.putInMemory(MEMO + ".cleanup", Boolean.TRUE);
         }
         final String lockDir = getParameter("lockDir", "");
         String mode = this.getParameter("mode", "lock");
         if (mode.equals("lock")) {
-            for (XdmSequenceIterator<XdmItem> iter=(params.containsKey("what")?params.get("what"):new XdmAtomicValue("sip")).iterator();iter.hasNext();) {
-                String what = iter.next().getStringValue();
-                if (what.equals("sip")) {
-                    String uri = context.getSIP().getFID(true).toString();
-                    ReentrantLock lock = locks.computeIfAbsent(uri, ignored -> new ReentrantLock());
-                    logger.debug("lock["+lock+"] sip["+uri+"]");
-                    lock.lock();
-                    locked.add(lock);
-                    acquireFileLock(lockDir, uri, fileLocks);
-                    logger.debug("locked["+lock+"] sip["+uri+"]");
-                } else if (what.contains("collections")) {
-                    // loop over collections
-                    for (Collection col:context.getSIP().getCollections(!mode.contains("parent"))) {
-                        String uri = col.getFID(true).toString();
-                        ReentrantLock lock = locks.computeIfAbsent(uri, ignored -> new ReentrantLock());
-                        logger.debug("lock["+lock+"] collection["+uri+"]");
-                        lock.lock();
-                        locked.add(lock);
-                        acquireFileLock(lockDir, uri, fileLocks);
-                        logger.debug("locked["+lock+"] collection["+uri+"]");
+            Set<String> keys = new TreeSet<>();
+            if (params.containsKey("key")) {
+                for (XdmItem key : params.get("key")) keys.add(key.getStringValue());
+            } else {
+                for (XdmSequenceIterator<XdmItem> iter=(params.containsKey("what")?params.get("what"):new XdmAtomicValue("sip")).iterator();iter.hasNext();) {
+                    String what = iter.next().getStringValue();
+                    if (what.equals("sip")) {
+                        keys.add(context.getSIP().getFID(true).toString());
+                    } else if (what.contains("collections")) {
+                        for (Collection col : context.getSIP().getCollections(!what.contains("parent")))
+                            keys.add(col.getFID(true).toString());
+                    } else {
+                        keys.add(what);
                     }
-                } else {
-                    ReentrantLock lock = locks.computeIfAbsent(what, ignored -> new ReentrantLock());
-                    logger.debug("lock["+lock+"] something["+what+"]");
+                }
+            }
+            // One stable order avoids deadlocks within a multi-key acquisition.
+            // Workflows acquiring in several actions must maintain that order too.
+            for (String key : keys) {
+                ReentrantLock lock = locks.computeIfAbsent(key, ignored -> new ReentrantLock());
+                if (!locked.contains(lock)) {
+                    logger.debug("Waiting for lock[{}] key[{}]", lock, key);
                     lock.lock();
                     locked.add(lock);
-                    acquireFileLock(lockDir, what, fileLocks);
-                    logger.debug("locked["+lock+"] something["+what+"]");
                 }
+                acquireFileLock(lockDir, key, fileLocks);
+                logger.debug("Acquired lock[{}] key[{}]", lock, key);
             }
             return true;
         }
         if (mode.equals("unlock")) {
-            releaseAll(locked);
             releaseFiles(fileLocks);
+            releaseAll(locked);
             return true;
         }
         logger.error("Unknown locking mode["+mode+"]!");
         return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> Set<T> ownedSet(Context context, String key, Class<T> type) throws DepositException {
+        if (!context.hasInMemory(key))
+            context.putInMemory(key, new HashSet<T>());
+        Object stored = context.getFromMemory(key);
+        if (!(stored instanceof Set<?> entries) || entries.stream().anyMatch(entry -> !type.isInstance(entry)))
+            throw new DepositException("Invalid lock state in context memory: " + key);
+        return (Set<T>) stored;
     }
 
     private static void releaseAll(Set<ReentrantLock> locked) {
@@ -159,7 +141,12 @@ public class Locking extends AbstractAction {
                     .digest(key.getBytes(StandardCharsets.UTF_8)));
             final FileChannel channel = FileChannel.open(directory.resolve(name + ".lock"),
                     StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-            held.add(new OwnedFileLock(key, channel, channel.lock()));
+            try {
+                held.add(new OwnedFileLock(key, channel, channel.lock()));
+            } catch (Exception ex) {
+                channel.close();
+                throw ex;
+            }
         } catch (Exception ex) {
             throw new DepositException("Couldn't acquire shared lock for " + key, ex);
         }
@@ -168,8 +155,11 @@ public class Locking extends AbstractAction {
     private static void releaseFiles(final Set<OwnedFileLock> held) {
         for (OwnedFileLock lock : new HashSet<>(held)) {
             try {
-                lock.lock().release();
-                lock.channel().close();
+                try {
+                    lock.lock().release();
+                } finally {
+                    lock.channel().close();
+                }
             } catch (Exception ex) {
                 logger.error("Couldn't release shared lock for {}", lock.key(), ex);
             }

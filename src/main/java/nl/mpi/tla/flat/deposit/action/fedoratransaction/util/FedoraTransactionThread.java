@@ -26,7 +26,6 @@ public class FedoraTransactionThread implements Runnable {
     }
     
     public void run() {
-            logger.debug("Task running at: " + System.currentTimeMillis());
             URI keepAliveUri = URI.create(this.Uri);
             try (FcrepoResponse response = new PostBuilder(keepAliveUri, this.fedoraClient).perform()) {
                 logger.debug("Transaction kept alive status: {}", response.getStatusCode());

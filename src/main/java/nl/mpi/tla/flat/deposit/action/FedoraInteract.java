@@ -16,7 +16,6 @@
  */
 package nl.mpi.tla.flat.deposit.action;
 
-import org.fcrepo.client.*;
 import java.io.File;
 import java.io.FilenameFilter;
 import java.io.FileInputStream;
@@ -72,7 +71,7 @@ public class FedoraInteract extends FedoraAction {
 					String epoch = propfile.getName().replaceFirst("^.*\\.([0-9]+)\\.props$", "$1");
 					Date asof = new Date(Long.parseLong(epoch));
 					logger.debug("Properties[" +  propfile + "] -> [" + fid + "][" + epoch + "=" + asof + "]");
-					XdmNode ds = fcrepo(new URI(fid),transURI(context));
+					XdmNode ds = fcrepo(context, new URI(fid));
 					XdmNode props = Saxon.buildDocument(new StreamSource(propfile));
 					Map<String, List<XdmItem>> updates = new LinkedHashMap<>();
 					collectObjectProperties(props, updates);
@@ -104,7 +103,7 @@ public class FedoraInteract extends FedoraAction {
         /** Build the accepted Fedora object filename prefixes from the workflow configuration. */
         protected String configuredFidFilePattern(Context context) throws DepositException {
             List<String> namespaces = new ArrayList<>();
-            for (XdmItem namespace : context.getProperty("fedoraNamespace", "")) {
+            for (XdmItem namespace : context.getProperty("fedoraNamespace", "lat")) {
                 String value = namespace.getStringValue().trim();
                 if (!value.isEmpty())
                     namespaces.add(Pattern.quote(value));
@@ -154,14 +153,7 @@ public class FedoraInteract extends FedoraAction {
                 String sparql = buildPropertyPatch(current, updates);
                 if (sparql == null)
                     return;
-                String rfid = fedoraConfig.getString("localServer")+"/"+fid;
-                PatchBuilder pb = new PatchBuilder(new URI(rfid), fedoraClient);
-                URI tx = transURI(context);
-                if (tx != null) pb = pb.addTransaction(tx);
-                try (FcrepoResponse response = pb.body(IOUtils.toInputStream(sparql)).perform()) {
-                    if (response.getStatusCode() >= 300)
-                        throw new DepositException("can't update properties of ["+rfid+"], status["+response.getStatusCode()+"]");
-                }
+                patchRdf(context, fid, sparql);
             } catch (DepositException ex) {
                 throw ex;
             } catch (Exception ex) {
@@ -209,7 +201,7 @@ public class FedoraInteract extends FedoraAction {
                 Map<String, List<XdmItem>> updates = new LinkedHashMap<>();
                 collectDC(doc, updates);
                 if (!updates.isEmpty())
-                    patchProperties(context, fcrepo(new URI(fid), transURI(context)), fid, updates);
+                    patchProperties(context, fcrepo(context, new URI(fid)), fid, updates);
             } catch (Exception ex) {
                 throw new DepositException(ex);
             }
@@ -230,7 +222,7 @@ public class FedoraInteract extends FedoraAction {
                 Map<String, List<XdmItem>> updates = new LinkedHashMap<>();
                 collectRELS(doc, updates);
                 if (!updates.isEmpty())
-                    patchProperties(context, fcrepo(new URI(fid), transURI(context)), fid, updates);
+                    patchProperties(context, fcrepo(context, new URI(fid)), fid, updates);
             } catch (Exception ex) {
                 throw new DepositException(ex);
             }
@@ -248,30 +240,6 @@ public class FedoraInteract extends FedoraAction {
                         null, NAMESPACES);
                     updates.put(name, vals);
                 }
-            }
-        }
-
-        /** Create the object container at {@code localServer/<fid>}, joining the active transaction. */
-        protected void createObject(Context context, String fid) throws DepositException {
-            try {
-                URI tx = transURI(context);
-                if (Boolean.TRUE.equals(fcrepo_exists(new URI(fid),tx))) {
-                    logger.debug("CREATE skipped, object["+fid+"] already exists");
-                    return;
-                }
-                String rfid = fedoraConfig.getString("localServer")+"/"+fid;
-                logger.debug("CREATE object["+rfid+"]");
-                PutBuilder pb = new PutBuilder(new URI(rfid),fedoraClient);
-                if (tx != null) pb = pb.addTransaction(tx);
-                try (FcrepoResponse response = pb.perform()) {
-                    logger.debug("FCREPO code["+response.getStatusCode()+"]");
-                    if (response.getStatusCode() >= 300)
-                        throw new DepositException("can't create the object ["+rfid+"], status["+response.getStatusCode()+"]");
-                }
-            } catch (DepositException ex) {
-                throw ex;
-            } catch (Exception ex) {
-                throw new DepositException(ex);
             }
         }
 
@@ -295,12 +263,11 @@ public class FedoraInteract extends FedoraAction {
         protected void ingest(Context context, File fox, String fid) throws DepositException {
             logger.debug("INGEST["+fox+"] -> ["+fid+"]");
             try {
-                URI tx = transURI(context);
                 // 1. the object container
                 createObject(context, fid);
                 XdmNode foxml = Saxon.buildDocument(new StreamSource(fox));
                 // 2. object properties + DC + RELS-EXT folded into the object's RDF
-                XdmNode rdf = fcrepo(new URI(fid),tx);
+                XdmNode rdf = fcrepo(context, new URI(fid));
                 Map<String, List<XdmItem>> updates = new LinkedHashMap<>();
                 collectObjectProperties(foxml, updates);
                 collectDC(foxml, updates);
