@@ -193,16 +193,4 @@ public class FedoraLoadCollectionHierarchy extends FedoraAction {
         }
     }
 
-    protected boolean hasCMDDatastream(URI fid) throws DepositException {
-        try {
-            XdmNode info = fcrepo(fid);
-            URI uri = new URI(fedoraConfig.getString("localServer")+"/"+fid.toString());
-            boolean res = Saxon.xpath2boolean(info, "//rdf:Description[@rdf:about='"+uri.toString()+"']/ldp:contains[@rdf:resource='"+uri.toString()+"/CMD']", null, Global.NAMESPACES);
-            logger.debug("hasCMDDatastream["+fid+"]["+uri+"]["+res+"]");
-            return res;
-        } catch(Exception e) {
-            throw new DepositException("Looking for the CMD datastream of Collection["+fid+"] failed!",e);
-        }
-    }
-
 }

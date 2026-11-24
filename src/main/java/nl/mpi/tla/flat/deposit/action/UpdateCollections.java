@@ -108,6 +108,13 @@ public class UpdateCollections extends FedoraAction {
                     for(XdmItem ns:namespaces) {
                         if (col.getFID().toString().startsWith(ns.getStringValue()+"_")) {
                             try {
+                                // A parent without CMD (an overarching container that
+                                // only structures the archive) has no metadata record
+                                // that refers to its members, so there is nothing to update.
+                                if (!hasCMDDatastream(col.getFID(true))) {
+                                    logger.info("Collection["+col.getFID()+"] has no CMD, nothing to update");
+                                    break;
+                                }
                                 // load the collection's CMD
                                 XdmNode old = getCMDDataStream(col.getFID(true));
                                 if (old!=null) {
