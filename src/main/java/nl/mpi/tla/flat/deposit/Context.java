@@ -79,7 +79,8 @@ public class Context {
 	protected Map<String, Object> memory = new LinkedHashMap<>();
 	protected List<Runnable> cleanupTasks = new ArrayList<>();
 	/* A Fedora transaction is no longer reversible after its commit succeeds. */
-	private boolean committed = false;
+	public enum CommitOutcome { NOT_ATTEMPTED, UNKNOWN, COMMITTED, ROLLED_BACK }
+	private CommitOutcome commitOutcome = CommitOutcome.NOT_ATTEMPTED;
 
 	// constructor
 
@@ -151,13 +152,20 @@ public class Context {
 		props.put(name, val);
 	}
 
-	/** Mark the point at which external rollback must no longer be attempted. */
-	public synchronized void markCommitted() {
-		committed = true;
+	public synchronized void setCommitOutcome(CommitOutcome outcome) {
+		commitOutcome = outcome;
 	}
 
-	public synchronized boolean isCommitted() {
-		return committed;
+	public synchronized CommitOutcome getCommitOutcome() {
+		return commitOutcome;
+	}
+
+	public void markCommitted() {
+		setCommitOutcome(CommitOutcome.COMMITTED);
+	}
+
+	public boolean isCommitted() {
+		return getCommitOutcome() == CommitOutcome.COMMITTED;
 	}
 
 	// SIP

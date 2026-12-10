@@ -59,6 +59,54 @@ public class LockingTest {
         } finally { executor.shutdownNow(); }
     }
 
+    @Test public void registryReclaimsKeysAfterUnlockAndClose() throws Exception {
+        int initial = Locking.registeredLockCount();
+        Context owner = context(root());
+        try {
+            for (int i = 0; i < 100; i++) {
+                Locking action = new Locking();
+                action.setParameters(Map.of("key", new XdmAtomicValue("unique-" + i)));
+                action.perform(owner);
+                action.perform(owner);
+            }
+            assertEquals(initial + 100, Locking.registeredLockCount());
+            locking(root(), "unlock").perform(owner);
+            assertEquals(initial, Locking.registeredLockCount());
+            locking(root(), "lock", "again").perform(owner);
+        } finally { owner.close(); }
+        assertEquals(initial, Locking.registeredLockCount());
+    }
+
+    @Test public void contendingOwnersNeverSplitTheSameJvmLock() throws Exception {
+        int initial = Locking.registeredLockCount();
+        ExecutorService pool = Executors.newFixedThreadPool(6);
+        var inside = new java.util.concurrent.atomic.AtomicInteger();
+        var tasks = new java.util.ArrayList<Future<?>>();
+        try {
+            for (int i = 0; i < 6; i++) tasks.add(pool.submit(() -> {
+                Context owner = context(root());
+                Locking acquire = new Locking();
+                acquire.setParameters(Map.of("key", new XdmAtomicValue("shared")));
+                Locking release = locking(root(), "unlock");
+                try {
+                    for (int j = 0; j < 200; j++) {
+                        acquire.perform(owner);
+                        try {
+                            assertEquals(1, inside.incrementAndGet());
+                            Thread.yield();
+                        } finally {
+                            inside.decrementAndGet();
+                            release.perform(owner);
+                        }
+                    }
+                } finally { owner.close(); }
+                return null;
+            }));
+            for (Future<?> task : tasks) task.get(15, TimeUnit.SECONDS);
+        } finally { pool.shutdownNow(); }
+        assertEquals(initial, Locking.registeredLockCount());
+    }
+
     @Test public void duplicateKeysAndRepeatedAcquisitionsReleaseCompletely() throws Exception {
         Context owner = context(root());
         try {

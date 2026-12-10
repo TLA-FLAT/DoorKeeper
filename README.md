@@ -52,6 +52,19 @@ INF: -f <action> : from this action (name) (optional)
 INF: -t <action> : to this action (name) (optional)
 ```
 
+Both options use names from the active main workflow. The range is inclusive. DoorKeeper rejects unknown names and stops that cannot be reached from the requested start before running any actions.
+
+## Drupal timeouts
+
+The XML file selected by `drupalConfig` accepts two optional positive integer settings for DrupalSync and DrupalPolicySync. The defaults are shown below.
+
+```xml
+<connectTimeoutSeconds>10</connectTimeoutSeconds>
+<requestTimeoutSeconds>120</requestTimeoutSeconds>
+```
+
+The request deadline includes reading the response body. JWT issuance has a separate 15-second deadline. Allow enough time for the largest batch. A timeout can occur after Drupal has applied a write, so check Drupal before retrying.
+
 ## A workflow
 The actions to be executed are specified in a workflow XML file. Its structure reflects the basic workflow:
 

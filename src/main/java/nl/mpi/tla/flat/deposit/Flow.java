@@ -170,11 +170,31 @@ public class Flow {
         return run(null,stop);
     }
 
+    private void validateRange() throws DepositException {
+        boolean started = start == null;
+        for (Action action : mainActions) {
+            if (!started && start.equals(action.getName())) started = true;
+            if (started && stop != null && stop.equals(action.getName())) return;
+        }
+        if (!started) throw new DepositException("Unknown main workflow start action [" + start + "]");
+        if (stop != null) throw new DepositException("Unknown or unreachable main workflow stop action ["
+                + stop + "] for start [" + start + "]");
+    }
+
     public boolean run(String start,String stop) throws DepositException {
         if (start != null)
             this.start = start;
         if (stop != null)
             this.stop = stop;
+        // Invalid CLI ranges must not trigger init, final actions or rollback of a prior run.
+        try {
+            validateRange();
+        } catch (DepositException ex) {
+            status = Boolean.FALSE;
+            context.setException(ex);
+            context.close();
+            throw ex;
+        }
         DepositException t = null;
         try {
             if (initFlow()) {
@@ -224,6 +244,11 @@ public class Flow {
     private void rollbackIfPossible() {
         if (!rollback)
             return;
+        if (context.getCommitOutcome() == Context.CommitOutcome.UNKNOWN) {
+            Flow.logger.error("Fedora commit unresolved for {}. Preserving files and skipping rollback.",
+                    context.getFromMemory("transLocation"));
+            return;
+        }
         if (context.isCommitted()) {
             Flow.logger.error("workflow failed after the Fedora transaction was committed; skipping rollback");
             return;
@@ -283,7 +308,10 @@ public class Flow {
         boolean next = true;
         Flow.logger.error(" exception during the init or main flow! "+e.getMessage(),e);
         String reference = org.slf4j.MDC.get("sip");
-        UserLog.systemError("The deposit could not be completed because of a system error. "
+        if (context.getCommitOutcome() == Context.CommitOutcome.UNKNOWN)
+            UserLog.systemError("Archive status is uncertain. Contact support before retrying"
+                    + (reference != null ? " and mention reference " + reference : "") + ".");
+        else UserLog.systemError("The deposit could not be completed because of a system error. "
                 + "Please try again. If the problem continues, contact support"
                 + (reference != null ? " and mention reference " + reference : "") + ".");
         for (Action action:exceptionActions) {

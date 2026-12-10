@@ -48,13 +48,22 @@ public class Locking extends AbstractAction {
     private static final String MEMO = "nl.mpi.tla.flat.deposit.action.Locking.LOCKED";
     private static final String FILE_MEMO = "nl.mpi.tla.flat.deposit.action.Locking.FILE_LOCKED";
     
-    private static final Map<String,ReentrantLock> locks = new ConcurrentHashMap<>();
+    private static final Map<String,LockEntry> locks = new ConcurrentHashMap<>();
+
+    private static final class LockEntry {
+        final ReentrantLock lock = new ReentrantLock();
+        int users; // Owners and waiters, updated only inside compute for this key.
+    }
+
+    static int registeredLockCount() {
+        return locks.size();
+    }
     
     @Override
     public boolean perform(Context context) throws DepositException {
         // Keep the same sets: cleanup callbacks must see locks acquired by every
         // Locking action in this context, including acquisitions after unlock.
-        Set<ReentrantLock> locked = ownedSet(context, MEMO, ReentrantLock.class);
+        Set<String> locked = ownedSet(context, MEMO, String.class);
         Set<OwnedFileLock> fileLocks = ownedSet(context, FILE_MEMO, OwnedFileLock.class);
         if (!context.hasInMemory(MEMO + ".cleanup")) {
             context.registerCleanup(() -> {
@@ -85,14 +94,19 @@ public class Locking extends AbstractAction {
             // One stable order avoids deadlocks within a multi-key acquisition.
             // Workflows acquiring in several actions must maintain that order too.
             for (String key : keys) {
-                ReentrantLock lock = locks.computeIfAbsent(key, ignored -> new ReentrantLock());
-                if (!locked.contains(lock)) {
-                    logger.debug("Waiting for lock[{}] key[{}]", lock, key);
-                    lock.lock();
-                    locked.add(lock);
+                if (!locked.contains(key)) {
+                    // Reserve before waiting so the last owner cannot retire our lock.
+                    LockEntry entry = locks.compute(key, (k, current) -> {
+                        if (current == null) current = new LockEntry();
+                        current.users++;
+                        return current;
+                    });
+                    logger.debug("Waiting for lock key[{}]", key);
+                    entry.lock.lock();
+                    locked.add(key);
                 }
                 acquireFileLock(lockDir, key, fileLocks);
-                logger.debug("Acquired lock[{}] key[{}]", lock, key);
+                logger.debug("Acquired lock key[{}]", key);
             }
             return true;
         }
@@ -115,12 +129,12 @@ public class Locking extends AbstractAction {
         return (Set<T>) stored;
     }
 
-    private static void releaseAll(Set<ReentrantLock> locked) {
-        for (ReentrantLock lock : new HashSet<>(locked)) {
-            if (lock.isHeldByCurrentThread()) {
-                lock.unlock();
-                logger.debug("unlocked[{}]", lock);
-            }
+    private static void releaseAll(Set<String> locked) {
+        for (String key : locked) {
+            LockEntry entry = locks.get(key);
+            entry.lock.unlock();
+            locks.compute(key, (k, current) -> --current.users == 0 ? null : current);
+            logger.debug("Unlocked key[{}]", key);
         }
         locked.clear();
     }

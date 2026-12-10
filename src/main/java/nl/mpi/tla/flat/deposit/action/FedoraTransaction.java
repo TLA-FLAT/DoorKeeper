@@ -17,6 +17,13 @@
 package nl.mpi.tla.flat.deposit.action;
 
 import org.fcrepo.client.*;
+import java.nio.charset.StandardCharsets;
+import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.methods.HttpRequestBase;
+import org.apache.http.client.methods.HttpPut;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.methods.HttpDelete;
+import nl.mpi.tla.flat.deposit.Context.CommitOutcome;
 import java.io.File;
 import java.net.URI;
 import java.util.List;
@@ -44,7 +51,94 @@ public class FedoraTransaction extends FedoraAction {
         private static final String KEEP_ALIVE_TASK = "fedoraTransactionKeepAliveTask";
         private static final String KEEP_ALIVE_EXECUTOR = "fedoraTransactionKeepAliveExecutor";
 
-	@Override
+	private static final int[] POLL_DELAYS_SECONDS = {2, 4, 8, 16, 30};
+
+        int commitTimeoutMillis() {
+            return 120000;
+        }
+
+        private FcrepoResponse request(HttpRequestBase request, int timeoutMs) throws FcrepoOperationFailedException {
+            request.setConfig(RequestConfig.custom().setConnectTimeout(10000)
+                    .setConnectionRequestTimeout(10000).setSocketTimeout(timeoutMs)
+                    .setRedirectsEnabled(false).build());
+            return fedoraClient.executeRequest(request.getURI(), request);
+        }
+
+        private void commit(Context context, URI uri) throws DepositException {
+            // From dispatch until positive confirmation, filesystem rollback is unsafe.
+            context.setCommitOutcome(CommitOutcome.UNKNOWN);
+            Exception failure;
+            try (FcrepoResponse response = request(new HttpPut(uri), commitTimeoutMillis())) {
+                if (response.getStatusCode() == 204) {
+                    context.markCommitted();
+                    return;
+                }
+                failure = new DepositException("Fedora commit returned HTTP " + response.getStatusCode());
+            } catch (Exception ex) {
+                if (context.isCommitted()) {
+                    logger.warn("Failed to close confirmed commit response for {}", uri, ex);
+                    return;
+                }
+                failure = ex;
+            }
+            logger.warn("Checking uncertain Fedora commit for {}", uri, failure);
+            try {
+                for (int i = 0; i < POLL_DELAYS_SECONDS.length; i++) {
+                    waitBeforePoll(POLL_DELAYS_SECONDS[i]);
+                    boolean open;
+                    try (FcrepoResponse response = request(new HttpGet(uri), 10000)) {
+                        open = response.getStatusCode() == 204;
+                        if (response.getStatusCode() == 410) {
+                            context.setCommitOutcome(closedOutcome(uri, response));
+                            break;
+                        }
+                        if (response.getStatusCode() == 404) break;
+                    } catch (Exception ex) {
+                        logger.warn("Failed to check transaction {}", uri, ex);
+                        continue;
+                    }
+                    // Only the last poll can authorize a DELETE, never a stale open status.
+                    if (open && i == POLL_DELAYS_SECONDS.length - 1) {
+                        try (FcrepoResponse response = request(new HttpDelete(uri), 10000)) {
+                            if (response.getStatusCode() == 204)
+                                context.setCommitOutcome(CommitOutcome.ROLLED_BACK);
+                            else if (response.getStatusCode() == 410)
+                                context.setCommitOutcome(closedOutcome(uri, response));
+                        } catch (Exception ex) {
+                            logger.warn("Failed to confirm rollback for {}", uri, ex);
+                        }
+                    }
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                failure.addSuppressed(ex);
+            }
+            if (context.isCommitted()) {
+                logger.info("Confirmed Fedora commit after polling {}", uri);
+                return;
+            }
+            if (context.getCommitOutcome() == CommitOutcome.ROLLED_BACK)
+                throw new DepositException("Fedora confirmed rollback of " + uri, failure);
+            throw new DepositException("Unresolved Fedora commit for " + uri
+                    + ". Preserve files and reconcile before retrying.", failure);
+        }
+
+        void waitBeforePoll(int seconds) throws InterruptedException {
+            TimeUnit.SECONDS.sleep(seconds);
+        }
+
+        // Fedora 6.5.1 returns plain text. Expiry, missing bodies and unfamiliar
+        // messages cannot establish the outcome of an earlier commit.
+        private CommitOutcome closedOutcome(URI uri, FcrepoResponse response) throws java.io.IOException {
+            if (response.getBody() == null) return CommitOutcome.UNKNOWN;
+            String message = new String(response.getBody().readNBytes(4096), StandardCharsets.UTF_8).trim();
+            String prefix = "Transaction with transactionId: " + uri.getPath().substring(uri.getPath().lastIndexOf('/') + 1);
+            if (message.equals(prefix + " has already been committed.")) return CommitOutcome.COMMITTED;
+            if (message.equals(prefix + " has already been rolled back.")) return CommitOutcome.ROLLED_BACK;
+            return CommitOutcome.UNKNOWN;
+        }
+
+        @Override
 	public boolean perform(Context context) throws DepositException {
 
             connect(context);
@@ -96,21 +190,8 @@ public class FedoraTransaction extends FedoraAction {
                     String contextUri = context.getFromMemory("transLocation").toString();
                     logger.debug("Commit-- ContextUri--->"+contextUri);
                     URI commitUri = URI.create(contextUri);
-                    try (FcrepoResponse response = new PutBuilder(commitUri, fedoraClient).perform()) {
-                        int status = response.getStatusCode();
-                        logger.debug("Transaction commit status: {}", status);
-
-                        if (status >= 300) {
-                            logger.error("Commit Transaction statuscode:"+status);
-                            throw new DepositException("Commit Transaction Error: statuscode "+ status);
-                        }
-                        else {
-                                logger.debug("Successfully committed the trasaction!");
-                                context.markCommitted();
-                        }
-                    }
-                    catch (Exception e) {
-                        throw new DepositException("Commit Transaction Error: ", e);
+                    try {
+                        commit(context, commitUri);
                     } finally {
                         stopKeepAlive(context);
                     }
@@ -121,7 +202,9 @@ public class FedoraTransaction extends FedoraAction {
             return true;
 	}
 
+        @Override
         public void rollback(Context context,List<XdmItem> events) {
+            if (context.getCommitOutcome() != CommitOutcome.NOT_ATTEMPTED) return;
             for (ListIterator<XdmItem> iter = events.listIterator(events.size());iter.hasPrevious();) {
                 XdmItem event = iter.previous();
                 try {

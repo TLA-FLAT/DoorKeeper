@@ -27,6 +27,10 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -75,6 +79,7 @@ public class DrupalSync extends FedoraAction {
     protected static final ObjectMapper MAPPER = new ObjectMapper();
 
     protected HttpClient http;
+    private Duration requestTimeout = Duration.ofSeconds(120);
     protected String server;
     protected String authorization;
     protected String authMode = "basic";
@@ -611,7 +616,13 @@ public class DrupalSync extends FedoraAction {
             if (!authMode.equals("basic") && !authMode.equals("jwt"))
                 throw new DepositException("Unsupported Drupal authMode["+authMode+"] (expected basic or jwt)");
 
-            HttpClient.Builder builder = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1);
+            int connectSeconds = xConfig.getInt("connectTimeoutSeconds", 10);
+            int requestSeconds = xConfig.getInt("requestTimeoutSeconds", 120);
+            if (connectSeconds <= 0 || requestSeconds <= 0)
+                throw new DepositException("Drupal connectTimeoutSeconds and requestTimeoutSeconds must be positive");
+            requestTimeout = Duration.ofSeconds(requestSeconds);
+            HttpClient.Builder builder = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                    .connectTimeout(Duration.ofSeconds(connectSeconds));
             if (xConfig.getBoolean("trustAll", false))
                 throw new DepositException("Drupal trustAll is no longer supported; use internal HTTP or a trusted TLS certificate");
             http = builder.build();
@@ -684,14 +695,32 @@ public class DrupalSync extends FedoraAction {
     }
 
     private HttpResponse<String> sendDrupal(String method, String url, String payload, String bearer) throws IOException, InterruptedException {
-        HttpRequest.Builder req = HttpRequest.newBuilder().uri(URI.create(url))
+        HttpRequest.Builder req = HttpRequest.newBuilder().uri(URI.create(url)).timeout(requestTimeout)
                 .header("Authorization", bearer == null ? authorization : "Bearer " + bearer);
         if (payload != null)
             req.header("Content-Type", url.contains("/jsonapi/") ? "application/vnd.api+json" : "application/json")
                     .method(method, HttpRequest.BodyPublishers.ofString(payload));
         else
             req.method(method, HttpRequest.BodyPublishers.noBody());
-        return http.send(req.build(), HttpResponse.BodyHandlers.ofString());
+        return sendWithDeadline(req.build());
+    }
+
+    // Bound the entire body read, including servers that stall after sending headers.
+    private HttpResponse<String> sendWithDeadline(HttpRequest request) throws IOException, InterruptedException {
+        var pending = http.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        try {
+            return pending.get(request.timeout().orElseThrow().toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException ex) {
+            pending.cancel(true);
+            throw new HttpTimeoutException("Drupal response timed out for " + request.uri());
+        } catch (InterruptedException ex) {
+            pending.cancel(true);
+            Thread.currentThread().interrupt();
+            throw ex;
+        } catch (ExecutionException ex) {
+            if (ex.getCause() instanceof IOException io) throw io;
+            throw new IOException("Drupal request failed", ex.getCause());
+        }
     }
 
     private CachedToken token() throws Exception {
@@ -707,7 +736,7 @@ public class DrupalSync extends FedoraAction {
                 return cached;
             HttpRequest request = HttpRequest.newBuilder().uri(URI.create(server + "/jwt/token"))
                     .timeout(Duration.ofSeconds(15)).header("Authorization", authorization).GET().build();
-            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = sendWithDeadline(request);
             if (response.statusCode() < 200 || response.statusCode() >= 300)
                 throw new DepositException("Drupal JWT issuance returned HTTP " + response.statusCode());
             String value = MAPPER.readTree(response.body()).path("token").asText();

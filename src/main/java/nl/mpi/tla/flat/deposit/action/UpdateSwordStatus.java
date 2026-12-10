@@ -47,7 +47,10 @@ public class UpdateSwordStatus extends AbstractAction {
                     props.load(in);
                 }
                 Boolean status = context.getFlow().getStatus();
-                if (status == null) {
+                if (context.getCommitOutcome() == Context.CommitOutcome.UNKNOWN) {
+                    props.setProperty("state.label", "FAILED");
+                    props.setProperty("state.description", "Fedora commit unresolved. Contact support before retrying.");
+                } else if (status == null) {
                     props.setProperty("state.label", "FAILED");
                     props.setProperty("state.description", "Deposit in the archive failed!");
                     logger.debug("SWORD status updated to [FAILED]");
