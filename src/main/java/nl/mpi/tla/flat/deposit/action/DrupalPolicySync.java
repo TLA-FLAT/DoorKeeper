@@ -6,9 +6,20 @@ import java.io.File;
 import java.net.URI;
 import java.util.List;
 import nl.mpi.tla.flat.deposit.Context;
+import nl.mpi.tla.flat.deposit.DepositException;
 
 /** Adds the SIP's optional direct read policy to the Drupal batch payload. */
 public final class DrupalPolicySync extends DrupalSync {
+
+    @Override
+    public boolean perform(Context context) throws DepositException {
+        // Only the batch endpoint accepts a policy. Skipping it silently could
+        // expose a deposit that its depositor restricted.
+        if (!Boolean.parseBoolean(getParameter("batchSync", "false"))
+                && new File(getParameter("policy", "./metadata/access-policy.json")).isFile())
+            throw new DepositException("The SIP has an access policy, which requires the Drupal batch sync endpoint; set batchSync to true");
+        return super.perform(context);
+    }
 
     @Override
     protected ObjectNode batchNode(Context context, URI pid, URI fid, String model,

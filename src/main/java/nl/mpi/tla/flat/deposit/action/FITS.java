@@ -74,6 +74,7 @@ public class FITS extends AbstractAction {
 
 	private static final String MIMETYPE_XPATH = "distinct-values(/fits:fits/fits:identification/fits:identity/tokenize(@mimetype,'(\\s|,)+'))[.!='TBD']=$mime";
 	private static final String DETECTED_MIMETYPES_XPATH = "string-join(distinct-values(/fits:fits/fits:identification/fits:identity/tokenize(@mimetype,'(\\s|,)+'))[.!='TBD'], ', ')";
+	private static final int CONNECT_TIMEOUT_MILLIS = 30000;
 	ExecutorService executor;
 	File dir;
 	XdmNode mimetypes;
@@ -105,6 +106,11 @@ public class FITS extends AbstractAction {
 		} else {
 			waitLimit = 15; // default waiting of fits thread
 		}
+		// FITS only responds once it's done, so this bounds the processing of a single file
+		int requestTimeout = Integer.parseInt(getParameter("requestTimeout", "3600"));
+		if (requestTimeout <= 0)
+			throw new DepositException("The requestTimeout parameter must be positive!");
+		int requestTimeoutMillis = Math.multiplyExact(requestTimeout, 1000);
 		String fitsService = getParameter("fitsService");
 		if (fitsService == null)
 			throw new DepositException("Missing fitsService parameter!");
@@ -147,6 +153,8 @@ public class FITS extends AbstractAction {
 									logger.debug("URL call = " + call.toString());
 									HttpURLConnection con = (HttpURLConnection) call.openConnection();
 									con.setRequestMethod("GET");
+									con.setConnectTimeout(CONNECT_TIMEOUT_MILLIS);
+									con.setReadTimeout(requestTimeoutMillis);
 									con.connect();
 									int status = -1;
 									try {

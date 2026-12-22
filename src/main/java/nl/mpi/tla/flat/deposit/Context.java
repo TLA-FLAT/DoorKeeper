@@ -34,6 +34,7 @@ import java.util.Map;
 import javax.xml.transform.stream.StreamSource;
 import net.sf.saxon.s9api.SaxonApiException;
 import net.sf.saxon.s9api.XdmAtomicValue;
+import net.sf.saxon.s9api.XdmEmptySequence;
 import net.sf.saxon.s9api.XdmItem;
 import net.sf.saxon.s9api.XdmNode;
 import net.sf.saxon.s9api.XdmValue;
@@ -153,6 +154,13 @@ public class Context {
 	}
 
 	public synchronized void setCommitOutcome(CommitOutcome outcome) {
+		// Record the barrier before the outcome: a commit isn't dispatched
+		// unless later runs are guaranteed to leave its events alone.
+		boolean guarded = commitOutcome == CommitOutcome.UNKNOWN || commitOutcome == CommitOutcome.COMMITTED;
+		if (!guarded && (outcome == CommitOutcome.UNKNOWN || outcome == CommitOutcome.COMMITTED))
+			writeRollbackBarrier("commit");
+		else if (guarded && outcome == CommitOutcome.ROLLED_BACK)
+			writeRollbackBarrier("commit-undone");
 		commitOutcome = outcome;
 	}
 
@@ -373,6 +381,35 @@ public class Context {
 		rollbackLog.flush();
 	}
 
+	/**
+	 * Mark the events logged so far as settled. The rollback log outlives a run,
+	 * so without a barrier a failing retry would also undo the work of an earlier
+	 * run that has been committed, or that has been rolled back already.
+	 */
+	void writeRollbackBarrier(String type) {
+		File log = new File(this.getProperty("dk-rollbackLog", "rollback.log").toString());
+		if (rollbackLog == null && log.length() == 0)
+			return; // no events, so nothing to protect
+		initRollbackLog();
+		rollbackLog.format("<barrier type=\"%s\"/>", escXML(type));
+		if (rollbackLog.checkError())
+			throw new IllegalStateException("Couldn't write to the rollback log file[" + log + "]");
+	}
+
+	/** Protect everything this run logged when its commit has, or may have, succeeded. */
+	void sealRollbackLog() {
+		CommitOutcome outcome = getCommitOutcome();
+		if (outcome == CommitOutcome.COMMITTED || outcome == CommitOutcome.UNKNOWN)
+			writeRollbackBarrier("commit");
+	}
+
+	/** The events of an action that haven't been settled by a commit or an earlier rollback. */
+	List<XdmItem> getPendingRollbackEvents(XdmNode log, String action) throws SaxonApiException {
+		return Saxon.xpathList(log, "/rollback/event[@action=$action][not(following-sibling::barrier["
+				+ "@type='rollback' or (@type='commit' and not(following-sibling::barrier[1]/@type='commit-undone'))])]",
+				Map.of("action", new XdmAtomicValue(action)));
+	}
+
 	public XdmNode getRollbackLog() {
 		try {
 			initRollbackLog();
@@ -428,6 +465,8 @@ public class Context {
 					throw new DepositException(e);
 				}
 			}
+			if (!map.containsKey(name))
+				continue; // neither a value nor an xpath
 			int i = 1;
 			for (XdmItem val : map.get(name))
 				logger.debug(type + "[" + name + "][" + (i++) + "/" + map.get(name).size() + "]["
@@ -450,7 +489,7 @@ public class Context {
 					else
 						nvals = nvals.append(new XdmAtomicValue(avt));
 				}
-				map.put(name, nvals);
+				map.put(name, nvals == null ? XdmEmptySequence.getInstance() : nvals);
 				logger.debug("closure[" + c + "] " + type + "[" + name + "][" + map.get(name) + "]");
 			}
 		} while (!closure);
@@ -464,7 +503,7 @@ public class Context {
 				else
 					nvals = nvals.append(new XdmAtomicValue(v));
 			}
-			map.put(name, nvals);
+			map.put(name, nvals == null ? XdmEmptySequence.getInstance() : nvals);
 		}
 		return map;
 	}

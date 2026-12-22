@@ -19,6 +19,7 @@ package nl.mpi.tla.flat.deposit.action;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.ListIterator;
 import java.util.Set;
@@ -122,6 +123,20 @@ public class Persist extends AbstractAction {
     	return new PersistDatasetNameRetriever();
     }
     
+    /** Let the SIP refer to the restored file again, so a retry can find it. */
+    private void restoreResource(Context context, File src, File dst) throws DepositException {
+        if (!context.hasSIP())
+            return;
+        for (Resource res : context.getSIP().getResources())
+            if (res.hasFile() && normalize(res.getFile()).equals(normalize(dst)))
+                res.setFile(src);
+    }
+
+    private static Path normalize(File file) {
+        return file.toPath().toAbsolutePath().normalize();
+    }
+
+    @Override
     public void rollback(Context context,List<XdmItem> events) {
         for (ListIterator<XdmItem> iter = events.listIterator(events.size());iter.hasPrevious();) {
             XdmItem event = iter.previous();
@@ -132,6 +147,7 @@ public class Persist extends AbstractAction {
                     File dst = new File(Saxon.xpath2string(event, "param[@name='dst']/@value"));
                     if (dst.exists() && dst.isFile() && dst.canWrite() && !src.exists()) {
                         Files.move(dst.toPath(), src.toPath());
+                        restoreResource(context, src, dst);
                         logger.debug("rollback action["+this.getName()+"] event["+tpe+"] moved ["+dst+"] back to ["+src+"]");
                     } else
                         logger.error("rollback action["+this.getName()+"] event["+Saxon.xpath2string(event, "@type")+"] failed source["+src+"] and destination["+dst+"] can't be restored!");

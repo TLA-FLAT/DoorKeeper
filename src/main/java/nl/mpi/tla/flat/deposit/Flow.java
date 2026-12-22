@@ -28,7 +28,6 @@ import java.util.concurrent.Semaphore;
 import javax.xml.transform.Source;
 import javax.xml.transform.stream.StreamSource;
 import net.sf.saxon.s9api.SaxonApiException;
-import net.sf.saxon.s9api.XdmAtomicValue;
 import net.sf.saxon.s9api.XdmItem;
 import net.sf.saxon.s9api.XdmNode;
 import net.sf.saxon.s9api.XdmValue;
@@ -224,8 +223,15 @@ public class Flow {
             } catch(DepositException x) {
                 t = x;
                 Flow.logger.error(" exception during the final flow! "+x.getMessage());
-	    } finally {
-		context.close();
+            } finally {
+                try {
+                    // Post-commit events, e.g. Drupal entities, mustn't be undone by a later run either.
+                    context.sealRollbackLog();
+                } catch (RuntimeException x) {
+                    Flow.logger.error(" couldn't seal the rollback log! "+x.getMessage(),x);
+                } finally {
+                    context.close();
+                }
             }
         }
         if (t != null) {
@@ -254,6 +260,13 @@ public class Flow {
             return;
         }
         rollback();
+        context.writeRollbackBarrier("rollback");
+        try {
+            // actions may have restored the SIP, e.g. the location of its resources
+            context.save();
+        } catch (DepositException ex) {
+            Flow.logger.error("couldn't save the SIP after the rollback!",ex);
+        }
     }
 
     private boolean initFlow() throws DepositException {
@@ -332,9 +345,7 @@ public class Flow {
         for (int a=mainActions.size();a>0;a--) {
             Action action = mainActions.get((a - 1));
             try {
-                Map<String, XdmValue> vars = new HashMap<>();
-                vars.put("action",new XdmAtomicValue(action.getName()));
-                action.rollback(context,Saxon.xpathList(log, "/rollback/event[@action=$action]",vars));
+                action.rollback(context,context.getPendingRollbackEvents(log,action.getName()));
             } catch (SaxonApiException ex) {
                 Flow.logger.error("error during rollback action["+action.getName()+"]",ex);
             }

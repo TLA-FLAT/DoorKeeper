@@ -218,4 +218,22 @@ public class FedoraLockHierarchyTest {
         } catch (DepositException expected) { assertTrue(expected.getMessage().contains("before starting")); }
         finally { context.close(); }
     }
+
+    @Test public void sharedAncestorsAreNotACycle() throws Exception {
+        Map<String, List<String>> parents = Map.of("lat_child", List.of("lat_p", "lat_q"), "lat_p", List.of("lat_shared"),
+                "lat_q", List.of("lat_shared"), "lat_shared", List.of("lat_top"));
+        Hierarchy action = new Hierarchy(parents);
+        Context context = context("lat_sip", collection("lat_child"), false, Set.of());
+        try { assertTrue(action.perform(context)); } finally { context.close(); }
+        assertTrue(action.acquired.contains("lat_top"));
+    }
+
+    @Test public void realCyclesAreRejected() throws Exception {
+        Hierarchy action = new Hierarchy(Map.of("lat_child", List.of("lat_p"), "lat_p", List.of("lat_child")));
+        Context context = context("lat_sip", collection("lat_child"), false, Set.of());
+        try {
+            DepositException ex = assertThrows(DepositException.class, () -> action.perform(context));
+            assertTrue(ex.toString(), ex.toString().contains("cycle"));
+        } finally { context.close(); }
+    }
 }

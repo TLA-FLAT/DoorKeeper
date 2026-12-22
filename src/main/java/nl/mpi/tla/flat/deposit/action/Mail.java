@@ -54,6 +54,11 @@ public class Mail extends FedoraAction {
 
 	private static final Logger logger = LoggerFactory.getLogger(Mail.class.getName());
 
+	/** A deposit can also be rejected without an exception, i.e., by an action returning false. */
+	static String outcome(Boolean status, boolean hasException) {
+		return Boolean.TRUE.equals(status) && !hasException ? "SUCCESS" : "FAILED";
+	}
+
 	@Override
 	public boolean perform(Context context) throws DepositException {
 		try {
@@ -115,12 +120,11 @@ public class Mail extends FedoraAction {
 				fox.setParameter(new QName(param.replaceFirst("^tmpl-", "")), params.get(param));
 			}
 
-			String outcome = "SUCCESS";
+			String outcome = outcome(context.getFlow().getStatus(), context.hasException());
 			fox.setParameter(new QName("sip"), new XdmAtomicValue(context.getSIP().getBase().toURI().toString()));
-			Boolean swordStatus = context.getFlow().getStatus();
 			String sRun = "Archiving";
 
-			if ("false".equals(sendWhenSuccess)) {
+			if (outcome.equals("SUCCESS") && "false".equals(sendWhenSuccess)) {
 				// don't send any email
 				logger.info("Outcome: " + outcome);
 				logger.info("No email sent! (mail-config.xml <sendWhenSuccess> has value false) ");
@@ -128,8 +132,7 @@ public class Mail extends FedoraAction {
             }
 			
 			if (context.getFlow().getStop()!=null) {
-				if (!swordStatus.booleanValue()) { //Validation failed
-					outcome = "FAILED";
+				if (outcome.equals("FAILED")) { //Validation failed
 					if ("false".equals(sendOnFailedValidation)) { //don't send email based on param
 						logger.info("No email sent! (this was only a partial DoorKeeper run) with outcome: "+ outcome);
 						logger.info("No email sent! (mail-config.xml <sendOnFailedValidation> has value false) ");
@@ -139,11 +142,6 @@ public class Mail extends FedoraAction {
 						sRun = "Validation"; //send email on failed validation
 					    logger.info("Email sent! (this was only a partial DoorKeeper run) with outcome: "+ outcome);
 					    logger.info("Email sent! (mail-config.xml <sendOnFailedValidation> has value True) ");
-					    if (context.getException() != null) {
-							fox.setParameter(new QName("exception"), new XdmAtomicValue(context.getException().toString()));
-							String stackTrace = ExceptionUtils.getFullStackTrace(context.getException());
-							fox.setParameter(new QName("stacktrace"), new XdmAtomicValue(stackTrace));
-					    }
 					}
 				}
 				else {  //Validation successful
@@ -154,9 +152,9 @@ public class Mail extends FedoraAction {
 				}   	  
           }
 			
-            if (swordStatus == null || context.hasException()) {
-				outcome = "FAILED";
-				logger.info("Email sent! Normal Doorkeeper run with outcome: "+ outcome);
+            if (outcome.equals("FAILED"))
+				logger.info("Sending email for a Doorkeeper run with outcome: "+ outcome);
+            if (context.hasException()) {
 				fox.setParameter(new QName("exception"), new XdmAtomicValue(context.getException().toString()));
 				String stackTrace = ExceptionUtils.getFullStackTrace(context.getException());
 				fox.setParameter(new QName("stacktrace"), new XdmAtomicValue(stackTrace));

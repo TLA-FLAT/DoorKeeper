@@ -47,6 +47,8 @@ public class FedoraInteract extends FedoraAction {
 
 	private static final Logger logger = LoggerFactory.getLogger(FedoraInteract.class.getName());
 
+	private static final Pattern URI_VALUE = Pattern.compile("(?:https?:|info:fedora/)[^\\x00-\\x20<>\"{}|^`\\\\]*");
+
 	@Override
 	public boolean perform(Context context) throws DepositException {
 		try {
@@ -114,12 +116,29 @@ public class FedoraInteract extends FedoraAction {
         }
 
         protected String toSPARQL_URI(String val) {
-            if (val.startsWith("http:") || val.startsWith("https:") || val.startsWith("info:fedora/")) {
-                val = "<"+val+">";
-            } else {
-                val = "'"+val.replace("'", "\\'")+"'";
-            }
-            return val;
+            // text can start with a URL without being one
+            return URI_VALUE.matcher(val).matches() ? "<"+val+">" : toSPARQL_literal(val);
+        }
+
+        private static String toSPARQL_literal(String val) {
+            return "'"+val.replace("\\", "\\\\").replace("'", "\\'")
+                    .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")+"'";
+        }
+
+        /**
+         * The exact RDF term of a property in Fedora's RDF/XML. A DELETE only
+         * removes identical terms, so a literal has to remain a literal, even
+         * when it looks like a URI, and keep its language or datatype.
+         */
+        private static String currentTerm(XdmItem property) throws Exception {
+            if (Saxon.xpath2boolean(property, "exists(@rdf:resource)", null, NAMESPACES))
+                return "<"+Saxon.xpath2string(property, "string(@rdf:resource)", null, NAMESPACES)+">";
+            String term = toSPARQL_literal(property.getStringValue());
+            String datatype = Saxon.xpath2string(property, "string(@rdf:datatype)", null, NAMESPACES);
+            if (!datatype.isEmpty())
+                return term+"^^<"+datatype+">";
+            String lang = Saxon.xpath2string(property, "string(ancestor-or-self::*[@xml:lang][1]/@xml:lang)", null, NAMESPACES);
+            return lang.isEmpty() ? term : term+"@"+lang;
         }
 
         /** Build one RDF update from the last value set for each property. */
@@ -130,10 +149,10 @@ public class FedoraInteract extends FedoraAction {
             for (Map.Entry<String, List<XdmItem>> update : updates.entrySet()) {
                 String prop = update.getKey();
                 List<XdmItem> oldvals = Saxon.xpathList(current,
-                    "//*[concat(namespace-uri(),local-name())='"+prop+"']/(.,@rdf:resource)[normalize-space(.)!='']",
+                    "//*[concat(namespace-uri(),local-name())='"+prop+"'][empty(*) and empty(@rdf:nodeID)]",
                     null, NAMESPACES);
                 for (XdmItem oldval : oldvals)
-                    del.append("  <> <").append(prop).append("> ").append(toSPARQL_URI(oldval.getStringValue())).append(" .").append(nl);
+                    del.append("  <> <").append(prop).append("> ").append(currentTerm(oldval)).append(" .").append(nl);
                 for (XdmItem newval : update.getValue())
                     ins.append("  <> <").append(prop).append("> ").append(toSPARQL_URI(newval.getStringValue())).append(" .").append(nl);
             }

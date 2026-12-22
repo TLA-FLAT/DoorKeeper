@@ -799,6 +799,8 @@ public class DrupalSync extends FedoraAction {
      * stored on Drupal — nodes are keyed on field_fid instead).
      */
     protected static String pidToHdl(URI pid) {
+        if (pid == null)
+            return "NONE";
         return pid.toString().replaceAll("^http(s?)://hdl.handle.net/","hdl:");
     }
 

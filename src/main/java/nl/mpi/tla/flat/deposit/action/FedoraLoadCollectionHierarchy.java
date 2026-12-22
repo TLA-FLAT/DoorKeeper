@@ -144,6 +144,8 @@ public class FedoraLoadCollectionHierarchy extends FedoraAction {
                 if (!hist.contains(pcol.getFID())) {
                     hist.push(col.getFID());
                     loadParentCollections(hist, pcol, namespace, namespaces);
+                    // only the current path matters: siblings may share ancestors
+                    hist.pop();
                 } else {
                     hist.push(col.getFID());
                     throw new DepositException("(in)direct cycle["+hist+"] for FID["+pcol.getFID()+"]");

@@ -100,8 +100,10 @@
             <xsl:when test="normalize-space($new-pid)=''">
                 <xsl:message terminate="yes">ERR: no (new) PID for the (new) resource!</xsl:message>
             </xsl:when>
-            <xsl:when test="exists(key('rp',$new-pid))">
+            <xsl:when test="exists(key('rp',replace($new-pid,'http(s)?://hdl.handle.net/','hdl:')))">
                 <xsl:message>DBG: [<xsl:value-of select="$new-pid"/>] is already a member of this collection!</xsl:message>
+                <!-- nothing to update, so keep the record and its PID -->
+                <xsl:copy-of select="/"/>
             </xsl:when>
             <xsl:when test="normalize-space($old-pid)!='' and exists(key('rp',replace($old-pid,'http(s)?://hdl.handle.net/','hdl:')))">
                 <xsl:message>DBG: > update [<xsl:value-of select="$old-pid"/>] -> [<xsl:value-of select="$new-pid"/>]</xsl:message>

@@ -95,7 +95,7 @@ public class EasyBag extends AbstractAction {
             
             // create metadata/dataset.xml
             XsltTransformer dataset = Saxon.buildTransformer(FOXCreate.class.getResource("/EasyBag/dataset.xsl")).load();
-            dataset.setSource(new StreamSource(new File(fox+"/"+sip.getFID().toString().replaceAll("[^a-zA-Z0-9]", "_")+"_CMD.xml")));
+            dataset.setSource(new StreamSource(new File(fox+"/"+sip.getFID(true).toString().replaceAll("[^a-zA-Z0-9]", "_")+"_CMD.xml")));
             if (this.hasParameter("creator"))
                 dataset.setParameter(new QName("creator"), new XdmAtomicValue(this.getParameter("creator")));
             if (this.hasParameter("audience"))

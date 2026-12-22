@@ -22,6 +22,8 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import static nl.mpi.tla.flat.deposit.sip.cmdi.CMD.CMD_NS;
 import static nl.mpi.tla.flat.deposit.sip.cmdi.CMD.LAT_NS;
 
@@ -32,6 +34,7 @@ import static nl.mpi.tla.flat.deposit.sip.cmdi.CMD.LAT_NS;
 public class Global {
     public static final String HANDLE_BASE = "https://hdl.handle.net/";
     final static protected SimpleDateFormat ASOF = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS");
+    final static private Pattern TIMESTAMP = Pattern.compile("(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?Z?");
     final static public Map<String,String> NAMESPACES = new LinkedHashMap<>();
     
     static {
@@ -63,8 +66,15 @@ public class Global {
     }
 
     static public Date asOfDateTime(String date) throws ParseException {
+        // Fedora reports 0 to 9 fraction digits, but SimpleDateFormat reads any
+        // number of them as milliseconds: so bring the fraction to exactly 3 digits.
+        Matcher parts = TIMESTAMP.matcher(date);
+        if (parts.matches()) {
+            String fraction = parts.group(2) == null ? "" : parts.group(2);
+            date = parts.group(1)+"."+(fraction+"000").substring(0,3);
+        }
         synchronized (ASOF) {
-            return ASOF.parse(date.replaceFirst("Z$",""));
+            return ASOF.parse(date);
         }
     }
 

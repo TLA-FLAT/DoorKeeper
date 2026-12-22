@@ -188,6 +188,7 @@ parameter     | default  | cardinality | notes
 --------------|----------|-------------|------
 `fitsService` |          | 1           |
 `mimetypes`   |          | 1           | should point to a valid [mimetypes file](#mimetypes)
+`requestTimeout` | `3600` | ?          | maximum number of seconds FITS may take for a single resource
 
 [FITS](http://projects.iq.harvard.edu/fits) is a library (also accessable via a command line tool or servlet) to identify, validate and extract technical metadata for a wide range of file formats. This action will identify and validate all resources in the SIP against a FITS server. The identified MIME type of a resource is checked against the specified list of allowed MIME types.
 

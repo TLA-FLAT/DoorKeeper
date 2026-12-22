@@ -31,8 +31,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Date;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import javax.xml.transform.stream.StreamSource;
 import net.sf.saxon.s9api.SaxonApiException;
+import net.sf.saxon.s9api.XdmItem;
 import net.sf.saxon.s9api.XdmNode;
 import nl.mpi.tla.flat.deposit.Context;
 import nl.mpi.tla.flat.deposit.DepositException;
@@ -145,8 +148,14 @@ abstract public class FedoraAction extends AbstractAction {
             String hdl = Global.asHandleURL(pid).toString();
             String query = "SELECT ?fid WHERE { { ?fid <http://purl.org/dc/elements/1.1/identifier> \""+hdl+"\" } UNION { ?fid <http://purl.org/dc/elements/1.1/identifier> <"+hdl+"> } } ";
             XdmNode tpl = sparql(query);
-            String f = Saxon.xpath2string(tpl, "normalize-space(//srx:results/srx:result/srx:binding[@name='fid']/srx:uri)",null,Global.NAMESPACES);
-            if (f!=null && !f.isEmpty()) {
+            // the same object matches twice when it has the handle as both a literal and a URI
+            Set<String> fids = new LinkedHashSet<>();
+            for (XdmItem uri : Saxon.xpathList(tpl, "//srx:results/srx:result/srx:binding[@name='fid']/srx:uri[normalize-space(.)!='']",null,Global.NAMESPACES))
+                fids.add(uri.getStringValue().trim());
+            if (fids.size() > 1)
+                throw new DepositException("PID["+hdl+"] refers to multiple Fedora objects"+fids+"!");
+            if (!fids.isEmpty()) {
+                String f = fids.iterator().next();
                 String rest = fedoraConfig.getString("localBase");
                 fid = new URI(f.replaceAll(rest+"/",""));
             }

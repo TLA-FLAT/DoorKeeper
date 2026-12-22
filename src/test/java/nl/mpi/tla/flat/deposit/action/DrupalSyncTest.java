@@ -139,4 +139,39 @@ public class DrupalSyncTest {
         DrupalSync.validateDetachmentResponse(DrupalSync.MAPPER.createObjectNode(), 0);
     }
 
+    @Test
+    public void parentWithoutHandleCanBeSynced() throws Exception {
+        DrupalSync sync = new DrupalSync() {
+            @Override protected TermRef termId(String vocabulary, String name) { return new TermRef("1", "term"); }
+            @Override protected JsonNode jsonapiOne(String resource, String query, String type, String fields) {
+                return MAPPER.createObjectNode().put("id", "node").set("attributes",
+                        MAPPER.createObjectNode().put("drupal_internal__nid", "5"));
+            }
+            @Override protected JsonNode apiCall(String method, String url, com.fasterxml.jackson.databind.node.ObjectNode body) {
+                return MAPPER.createObjectNode();
+            }
+        };
+        assertEquals("5", sync.upsertNode(null, null, URI.create("lat_parent"), "Collection", List.of(), "Title").nid());
+    }
+
+    @Test
+    public void accessPolicyIsNeverSkippedSilently() throws Exception {
+        java.io.File policy = java.io.File.createTempFile("access-policy", ".json");
+        try {
+            DrupalPolicySync sync = new DrupalPolicySync();
+            sync.setParameters(java.util.Map.of("policy", new net.sf.saxon.s9api.XdmAtomicValue(policy.toString())));
+            DepositException ex = assertThrows(DepositException.class, () -> sync.perform(null));
+            assertTrue(ex.getMessage(), ex.getMessage().contains("batchSync"));
+        } finally {
+            policy.delete();
+        }
+    }
+
+    @Test
+    public void mailReportsRejectionsAsFailures() {
+        assertEquals("SUCCESS", Mail.outcome(true, false));
+        assertEquals("FAILED", Mail.outcome(false, false));
+        assertEquals("FAILED", Mail.outcome(null, false));
+        assertEquals("FAILED", Mail.outcome(true, true));
+    }
 }

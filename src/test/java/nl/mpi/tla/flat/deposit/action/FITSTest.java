@@ -61,4 +61,40 @@ public class FITSTest {
                 "Sample rate [96000] is not accepted",
                 "Bit depth [32] is not accepted"), failures);
     }
+
+    @Test(timeout = 20000)
+    public void stalledServiceDoesNotBlockTheRemainingFiles() throws Exception {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) { release.await(); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+        });
+        server.start();
+        java.io.File mimetypes = java.io.File.createTempFile("mimetypes", ".xml");
+        try {
+            java.nio.file.Files.writeString(mimetypes.toPath(), "<mimetypes/>");
+            java.util.Set<nl.mpi.tla.flat.deposit.sip.Resource> resources = new java.util.LinkedHashSet<>();
+            for (String name : new String[]{"a", "b", "c"}) resources.add(new nl.mpi.tla.flat.deposit.sip.Resource() {
+                { uri = java.net.URI.create("file:/" + name); file = new java.io.File("/" + name); }
+                @Override public void save(nl.mpi.tla.flat.deposit.sip.SIPInterface sip) { }
+            });
+            nl.mpi.tla.flat.deposit.Context context = new nl.mpi.tla.flat.deposit.Context(null,
+                    nl.mpi.tla.util.Saxon.buildDocument(new javax.xml.transform.stream.StreamSource(new java.io.StringReader("<flow/>"))),
+                    java.util.Map.of("dk-pidList", new net.sf.saxon.s9api.XdmAtomicValue("/nonexistent-test-pids.csv")));
+            context.setSIP((nl.mpi.tla.flat.deposit.sip.SIPInterface) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[]{nl.mpi.tla.flat.deposit.sip.SIPInterface.class},
+                    (proxy, method, args) -> resources));
+            FITS fits = new FITS();
+            fits.setParameters(java.util.Map.of(
+                    "fitsService", new net.sf.saxon.s9api.XdmAtomicValue("http://127.0.0.1:" + server.getAddress().getPort()),
+                    "mimetypes", new net.sf.saxon.s9api.XdmAtomicValue(mimetypes.toString()),
+                    "requestTimeout", new net.sf.saxon.s9api.XdmAtomicValue("1")));
+            org.junit.Assert.assertThrows(nl.mpi.tla.flat.deposit.DepositException.class, () -> fits.perform(context));
+        } finally {
+            release.countDown();
+            server.stop(0);
+            mimetypes.delete();
+        }
+    }
 }
