@@ -41,7 +41,7 @@ import nl.mpi.tla.flat.deposit.DepositException;
 import nl.mpi.tla.util.Saxon;
 import nl.mpi.tla.util.SaxonListener;
 
-import org.apache.commons.lang.exception.ExceptionUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -156,7 +156,7 @@ public class Mail extends FedoraAction {
 				logger.info("Sending email for a Doorkeeper run with outcome: "+ outcome);
             if (context.hasException()) {
 				fox.setParameter(new QName("exception"), new XdmAtomicValue(context.getException().toString()));
-				String stackTrace = ExceptionUtils.getFullStackTrace(context.getException());
+				String stackTrace = ExceptionUtils.getStackTrace(context.getException());
 				fox.setParameter(new QName("stacktrace"), new XdmAtomicValue(stackTrace));
 			}
 			

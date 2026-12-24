@@ -18,8 +18,8 @@ package nl.mpi.tla.flat.deposit.action.persist.util;
 
 import java.io.File;
 
-import org.apache.commons.lang.builder.EqualsBuilder;
-import org.apache.commons.lang.builder.HashCodeBuilder;
+import org.apache.commons.lang3.builder.EqualsBuilder;
+import org.apache.commons.lang3.builder.HashCodeBuilder;
 
 /**
  * Class representing a single persistence policy.
